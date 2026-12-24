@@ -32,7 +32,7 @@ def swarm(tmp_path: Path):
 @pytest.fixture
 def library(tmp_path: Path) -> Path:
     """Destination folders on the same disk as the downloads."""
-    for name in ("movies", "shows"):
+    for name in ("movies", "shows", "series"):
         (tmp_path / "library" / name).mkdir(parents=True)
     return tmp_path / "library"
 
@@ -44,6 +44,7 @@ def app(tmp_path: Path, library: Path, other_disk: Path):
         {
             "Movies": library / "movies",
             "TV Shows": library / "shows",
+            "Series": library / "series",
             "Other disk": other_disk,
             "Unplugged": tmp_path / "unplugged",
         },

@@ -51,6 +51,10 @@ class Job:
     error: str | None
     added_at: float
     finished_at: float | None
+    show: str | None  # for a destination with series: only set if the user corrected it
+    season: int | None  # the same
+    plan: str | None  # where each file goes, from the moment the first one can be moved
+    result: str | None  # what was done, in words
 
     def __post_init__(self) -> None:
         self.action = Action(self.action)
@@ -87,6 +91,8 @@ CREATE TABLE IF NOT EXISTS run (
 INSERT OR IGNORE INTO run (id, closed) VALUES (1, 1);
 """
 
+_ADDED_LATER = {"show": "TEXT", "season": "INTEGER", "plan": "TEXT", "result": "TEXT"}
+
 
 class AlreadyListed(Exception):
     """The torrent is already in the table."""
@@ -106,6 +112,11 @@ class Database:
             # The steps of a move rely on being on disk before the files are touched.
             await connection.execute("PRAGMA synchronous = FULL")
             await connection.executescript(_SCHEMA)
+            async with connection.execute("SELECT name FROM pragma_table_info('jobs')") as rows:
+                existing = {name async for (name,) in rows}
+            for column, kind in _ADDED_LATER.items():
+                if column not in existing:
+                    await connection.execute(f"ALTER TABLE jobs ADD COLUMN {column} {kind}")
             yield cls(connection)
 
     async def jobs(self) -> list[Job]:

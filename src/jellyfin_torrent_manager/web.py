@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 from fastapi import FastAPI, Form, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from starlette.datastructures import Headers
 from starlette.types import ASGIApp, Receive, Scope, Send
 
@@ -29,6 +29,13 @@ log = logging.getLogger(__name__)
 class Choice(BaseModel):
     action: Action
     destination: str | None = None
+
+
+class Change(Choice):
+    """show and season only change if they are sent. null goes back to what the names say."""
+
+    show: str | None = Field(None, max_length=150)
+    season: int | None = Field(None, ge=0, le=9999)
 
 
 class MagnetLink(Choice):
@@ -95,8 +102,10 @@ def create_app(config: Config, live_log: LiveLog) -> FastAPI:
         return jobs().view(job)
 
     @app.patch("/api/jobs/{job_id}")
-    async def change(job_id: int, choice: Choice) -> dict:
-        return jobs().view(await jobs().change(job_id, choice.action, choice.destination))
+    async def change(job_id: int, choice: Change) -> dict:
+        series = choice.model_dump(include=choice.model_fields_set & {"show", "season"})
+        job = await jobs().change(job_id, choice.action, choice.destination, **series)
+        return jobs().view(job)
 
     @app.post("/api/jobs/{job_id}/retry")
     async def retry(job_id: int) -> dict:

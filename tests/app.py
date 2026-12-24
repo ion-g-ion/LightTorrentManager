@@ -38,6 +38,8 @@ class App:
         ]
         for name, path in destinations.items():
             lines += ["[[destinations]]", f"name = {json.dumps(name)}", f"path = '{path}'"]
+            if name == "Series":
+                lines.append('type = "series"')
         self.config.write_text("\n".join(lines))
         self.http = httpx.Client(base_url=f"http://{self.address}", timeout=30)
         self.process: subprocess.Popen | None = None

@@ -310,7 +310,7 @@ def test_live_updates(app, swarm):
         first = json.loads(socket.recv())
         assert first == {
             "type": "snapshot",
-            "destinations": ["Movies", "TV Shows", "Other disk", "Unplugged"],
+            "destinations": ["Movies", "TV Shows", "Series", "Other disk", "Unplugged"],
             "jobs": [],
         }
         job = app.add(show, "copy", "Other disk")

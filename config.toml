@@ -23,6 +23,9 @@ data_dir = "data"
 # ends up on the wrong disk when one is not mounted. For the same reason, use a folder inside
 # a mounted disk and not the mount point itself.
 
+# type = "series" sorts episodes into "Show/Season 01" folders and skips the ones you already
+# have. Without it, a download keeps its own name and folder.
+
 [[destinations]]
 name = "Movies"
 path = "/path/to/jellyfin/movies"
@@ -30,3 +33,4 @@ path = "/path/to/jellyfin/movies"
 [[destinations]]
 name = "TV Shows"
 path = "/path/to/jellyfin/shows"
+type = "series"

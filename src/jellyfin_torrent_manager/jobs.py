@@ -18,6 +18,7 @@ import aiosqlite
 from .config import Config, Destination
 from .db import Action, AlreadyListed, Database, Job, State, Step
 from .files import holds_data
+from .series import Plan, Reading, SeriesError, clean_name, make_plan, read, seasons_text
 from .torrents import (
     Engine,
     NewTorrent,
@@ -26,7 +27,14 @@ from .torrents import (
     read_magnet,
     read_torrent_file,
 )
-from .transfer import DestinationLocks, Interrupted, Transfer, TransferError
+from .transfer import (
+    DestinationLocks,
+    Interrupted,
+    SeriesTransfer,
+    Transfer,
+    TransferError,
+    files_placed,
+)
 
 log = logging.getLogger(__name__)
 
@@ -59,6 +67,9 @@ class _Live:
     sent: dict[str, Any] | None = None  # what the browsers know
     samples: deque[tuple[float, int]] = field(default_factory=lambda: deque(maxlen=6))
     logged_tenth: int = 0
+    reading: Reading | None = None  # what the names in the torrent say about a series
+    preview: dict[str, Any] | None = None  # where the episodes would go
+    previewing: asyncio.Task | None = None
 
     @property
     def copy_speed(self) -> int:
@@ -106,6 +117,7 @@ class JobManager:
                 log.info("%s: continuing (%s)", job.name, job.step or job.state)
             if job in unfinished or self._is_shared(job):
                 self._launch(job, recheck=not closed_normally)
+            self._preview(job)
         self._publisher = asyncio.create_task(self._publish_forever())
 
     async def close(self) -> None:
@@ -116,6 +128,8 @@ class JobManager:
             # A move or copy stops by itself at the next point where it is safe.
             if live.task and not live.transfer:
                 live.task.cancel()
+            if live.previewing:
+                live.previewing.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
 
         self._engine.pause()
@@ -172,22 +186,36 @@ class JobManager:
         self._live[job.id] = _Live()
         log.info("%s: added, afterwards: %s", job.name, _describe_choice(job))
         self._launch(job)
+        self._preview(job)
         self._wake.set()
         return job
 
-    async def change(self, job_id: int, action: Action, destination: str | None) -> Job:
-        """Change what happens after the download."""
+    async def change(
+        self, job_id: int, action: Action, destination: str | None, **series: str | int | None
+    ) -> Job:
+        """Change what happens after the download. series can have a show and a season."""
+        if series.get("show") is not None:
+            series["show"] = clean_name(series["show"]) or None
         destination = self._check_choice(action, destination)
         async with self._locked(job_id) as (job, _):
             if not self._can_change(job):
                 raise Refused("It is too late to change this")
-            if (action, destination) == (job.action, job.destination):
+            changes: dict[str, Any] = {"action": action, "destination": destination, **series}
+            if all(getattr(job, name) == value for name, value in changes.items()):
                 return job
-            changes: dict[str, Any] = {"action": action, "destination": destination}
             if job.step:  # a failed move or copy starts over with the new choice
+                if await self._is_partly_placed(job):
+                    raise Refused(
+                        "Some of the episodes are already in the library. Press Retry to finish"
+                    )
                 await self._discard_partial_copy(job)
                 changes |= {"step": _FIRST_STEP[action], "copy_file": 0, "copy_offset": 0}
+                changes["plan"] = None
             await self._db.update(job, **changes)
+        self._preview(job)
+        if previewing := self._live[job.id].previewing:
+            # Otherwise the page can get the new preview first and then this older answer.
+            await asyncio.wait({previewing})
         log.info("%s: changed, afterwards: %s", job.name, _describe_choice(job))
         self._wake.set()
         return job
@@ -223,6 +251,7 @@ class JobManager:
             if job.state == State.DONE and delete_files:
                 raise Refused("The files of a finished download are not deleted")
             await _cancel(live.task)
+            await _cancel(live.previewing)
             await self._engine.stop(job.id)
             if job.step:
                 await self._discard_partial_copy(job)
@@ -257,7 +286,7 @@ class JobManager:
                     await self._transfer(job)
             except Interrupted:
                 return
-            except (JobError, TorrentError, TransferError) as error:
+            except (JobError, TorrentError, TransferError, SeriesError) as error:
                 await self._fail(job, str(error))
             except OSError as error:
                 await self._fail(job, _describe_error(error))
@@ -279,6 +308,7 @@ class JobManager:
                 job.state, job.error = State.FAILED, reason
             if not job.step:
                 await self._engine.stop(job.id)
+        self._preview(job)
         self._wake.set()
 
     async def _download(self, job: Job, recheck: bool) -> None:
@@ -348,6 +378,7 @@ class JobManager:
         if found:
             log.info("%s: found %s in the download folder", job.name, _size(found))
         self._engine.release(job.id)
+        self._preview(job)
         self._wake.set()
 
     async def _transfer(self, job: Job) -> None:
@@ -369,26 +400,65 @@ class JobManager:
 
         live.logged_tenth = 0
         live.samples.clear()
-        live.transfer = Transfer(
-            contents_of(await self._db.resume_data(job)),
-            source=self._config.download_dir,
-            destination=destination.path,
-            staging=_staging(job, destination),
-            move=moving,
-            step=job.step,
-            file=job.copy_file,
-            offset=job.copy_offset,
-            save=save_position,
-            locks=self._destinations[destination.path],
-            closing=self._closing,
-        )
+        contents = contents_of(await self._db.resume_data(job))
+        common = {
+            "source": self._config.download_dir,
+            "destination": destination.path,
+            "staging": _staging(job, destination),
+            "move": moving,
+            "step": job.step,
+            "file": job.copy_file,
+            "offset": job.copy_offset,
+            "save": save_position,
+            "locks": self._destinations[destination.path],
+            "closing": self._closing,
+        }
+        if destination.type == "series":
+
+            async def save_plan(plan: Plan, step: Step) -> None:
+                await self._db.update(
+                    job, plan=plan.to_json(), step=step, copy_file=0, copy_offset=0
+                )
+
+            live.transfer = SeriesTransfer(
+                contents,
+                plan=Plan.from_json(job.plan) if job.plan else None,
+                make_plan=lambda: make_plan(
+                    read(contents), destination.path, show=job.show, season=job.season
+                ),
+                save_plan=save_plan,
+                **common,
+            )
+        else:
+            live.transfer = Transfer(contents, **common)
         log.info("%s: %s to %s", job.name, "moving" if moving else "copying", destination.name)
+        result = None
         try:
             await live.transfer.run()
+            if isinstance(live.transfer, SeriesTransfer):
+                result = live.transfer.plan.summary()
         finally:
             live.transfer = None
-        await self._db.update(job, state=State.DONE, step=None, error=None, finished_at=time.time())
-        log.info("%s: %s to %s", job.name, "moved" if moving else "copied", destination.path)
+        await self._db.update(
+            job,
+            state=State.DONE,
+            step=None,
+            error=None,
+            finished_at=time.time(),
+            plan=None,
+            result=result,
+        )
+        log.info(
+            "%s: %s to %s%s",
+            job.name,
+            "moved" if moving else "copied",
+            destination.path,
+            f" ({result})" if result else "",
+        )
+        if result:  # others may have the same episodes
+            for other in self._jobs.values():
+                if other.destination == job.destination:
+                    self._preview(other)
         self._wake.set()
 
     def _is_shared(self, job: Job) -> bool:
@@ -418,6 +488,64 @@ class JobManager:
         if destination := self._config.destination(job.destination):
             folder = _staging(job, destination)
             await asyncio.to_thread(shutil.rmtree, folder, ignore_errors=True)
+
+    # Series
+
+    async def _is_partly_placed(self, job: Job) -> bool:
+        destination = self._config.destination(job.destination)
+        if not job.plan or not destination:
+            return False
+        return await asyncio.to_thread(
+            files_placed,
+            Plan.from_json(job.plan),
+            job.step,
+            self._config.download_dir,
+            _staging(job, destination),
+            destination.path,
+        )
+
+    def _preview(self, job: Job) -> None:
+        """Work out in the background where the episodes would go, for the page."""
+        live = self._live[job.id]
+        if live.previewing:
+            live.previewing.cancel()
+        destination = self._config.destination(job.destination)
+        if not destination or destination.type != "series":
+            live.preview = None
+        elif self._can_change(job):
+            if live.preview:  # until the new one is ready
+                live.preview = live.preview | {
+                    "show": job.show or live.preview["show"],
+                    "season": live.preview["season"] if job.season is None else job.season,
+                }
+            live.previewing = asyncio.create_task(self._work_out_preview(job, live, destination))
+
+    async def _work_out_preview(self, job: Job, live: _Live, destination: Destination) -> None:
+        preview = {"show": job.show or "", "season": job.season, "seasons": "", "problem": None}
+        try:
+            if not live.reading:
+                contents = contents_of(await self._db.resume_data(job))
+                live.reading = await asyncio.to_thread(read, contents)
+            seasons = {found.season for _, _, found in live.reading.episodes} - {None}
+            preview["show"] = job.show or live.reading.show or ""
+            if job.season is None:
+                preview["season"] = next(iter(seasons)) if len(seasons) == 1 else None
+                preview["seasons"] = seasons_text(sorted(seasons))
+            plan = await asyncio.to_thread(
+                make_plan, live.reading, destination.path, show=job.show, season=job.season
+            )
+            preview |= {"show": plan.show, "added": plan.added, "skipped": plan.skipped}
+        except TorrentError:
+            return  # a magnet link that has no details yet
+        except SeriesError as error:
+            preview["problem"] = str(error)
+        except OSError as error:
+            preview["problem"] = _describe_error(error)
+        except Exception:
+            log.exception("%s: cannot work out where the episodes go", job.name)
+            return
+        live.preview = preview
+        self._wake.set()
 
     # What the browsers see
 
@@ -518,6 +646,8 @@ class JobManager:
             "upload_speed": torrent.up if torrent else 0,
             "uploaded": torrent.uploaded if torrent else 0,
             "can_change": self._can_change(job),
+            "series": live.preview if self._can_change(job) else None,
+            "result": job.result,
         }
 
     # Small helpers

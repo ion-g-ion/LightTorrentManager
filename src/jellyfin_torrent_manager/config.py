@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import tomllib
 from pathlib import Path
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -17,6 +18,7 @@ class Destination(BaseModel):
 
     name: str = Field(min_length=1)
     path: Path
+    type: Literal["folder", "series"] = "folder"
 
 
 class Config(BaseModel):

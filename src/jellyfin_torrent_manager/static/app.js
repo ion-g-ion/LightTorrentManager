@@ -61,7 +61,8 @@ function describe(job) {
 function outcome(job) {
   if (job.state === "failed") return `Failed: ${job.error}`;
   if (job.action === "none") return "Downloaded";
-  return `${job.action === "move" ? "Moved" : "Copied"} to ${job.destination}`;
+  const done = `${job.action === "move" ? "Moved" : "Copied"} to ${job.destination}`;
+  return job.result ? `${done} · ${job.result}` : done;
 }
 
 /* ---- Talking to the server ---- */
@@ -179,6 +180,14 @@ class Row {
     for (const picker of [this.choice.action, this.choice.destination]) {
       picker.addEventListener("change", () => this.#change());
     }
+    this.series = $(".series", this.element);
+    this.show = part("show");
+    this.season = part("season");
+    this.note = part("note");
+    this.show.addEventListener("change", () => this.#change({ show: this.show.value || null }));
+    this.season.addEventListener("change", () =>
+      this.#change({ season: this.season.value === "" ? null : Number(this.season.value) }),
+    );
     this.parts.retry.onclick = () => this.#act("POST", `api/jobs/${job.id}/retry`);
     this.parts.stop.onclick = () => this.#act("POST", `api/jobs/${job.id}/stop-seeding`);
     this.parts.remove.onclick = () => this.#remove();
@@ -210,7 +219,10 @@ class Row {
     );
 
     this.choices.hidden = !job.can_change;
-    if (!this.saving) this.choice.set(job);
+    if (!this.saving) {
+      this.choice.set(job);
+      this.#showSeries(job.series);
+    }
     retry.hidden = job.state !== "failed";
     stop.hidden = !job.seeding;
     remove.hidden = job.state === "transferring";
@@ -228,9 +240,25 @@ class Row {
     }
   }
 
-  async #change() {
+  #showSeries(series) {
+    this.series.hidden = !series;
+    if (!series) return;
+    const { show, season } = this;
+    // Not while somebody is typing in it.
+    if (document.activeElement !== show) show.value = series.show;
+    if (document.activeElement !== season) season.value = series.season ?? "";
+    season.placeholder = series.seasons;
+    setText(
+      this.note,
+      series.problem ??
+        `${series.added} new${series.skipped ? `, ${series.skipped} already there` : ""}`,
+    );
+    this.note.classList.toggle("problem", Boolean(series.problem));
+  }
+
+  async #change(series = {}) {
     this.saving += 1; // updates that arrive now still have the old choice
-    await this.#act("PATCH", `api/jobs/${this.job.id}`, this.choice.get());
+    await this.#act("PATCH", `api/jobs/${this.job.id}`, { ...this.choice.get(), ...series });
     this.saving -= 1;
     this.update(this.job);
   }

@@ -27,6 +27,7 @@ from typing import BinaryIO
 
 from .db import Step
 from .files import Contents, sync_file, sync_folder
+from .series import Plan
 
 log = logging.getLogger(__name__)
 
@@ -94,11 +95,14 @@ class Transfer:
         while self.step:
             if self._closing.is_set():
                 raise Interrupted
-            if not await asyncio.to_thread(self.destination.is_dir):
-                raise TransferError(
-                    f"The folder {self.destination} does not exist. Is the disk mounted?"
-                )
+            await self._require_destination()
             await steps[self.step]()
+
+    async def _require_destination(self) -> None:
+        if not await asyncio.to_thread(self.destination.is_dir):
+            raise TransferError(
+                f"The folder {self.destination} does not exist. Is the disk mounted?"
+            )
 
     async def _go_to(self, step: Step) -> None:
         self.file = self.offset = 0
@@ -146,12 +150,19 @@ class Transfer:
             for index in range(self.file, len(self.contents.files)):
                 await self._copy_file(index, self.offset if index == self.file else 0)
             # From here on the copy counts as complete, and a move will delete the original.
-            await asyncio.to_thread(self.contents.sync, self.staging)
+            await asyncio.to_thread(self._sync_copy)
         await self._go_to(Step.PUBLISH)
 
-    def _prepare_copy(self) -> None:
+    def _sync_copy(self) -> None:
+        self.contents.sync(self.staging)
+
+    def _check_before_copy(self) -> str | None:
+        """Returns the first file that cannot be copied because it is not there."""
         self._require_free_name(self.destination / self.contents.top)
-        if missing := self.contents.first_missing(self.source):
+        return self.contents.first_missing(self.source)
+
+    def _prepare_copy(self) -> None:
+        if missing := self._check_before_copy():
             raise TransferError(f"The downloaded file {missing} is missing or incomplete")
         self.file, self.offset = self._usable_position()
         self.done = sum(size for _, size in self.contents.files[: self.file]) + self.offset
@@ -259,7 +270,159 @@ class Transfer:
 
     def _require_free_name(self, target: Path) -> None:
         if os.path.lexists(target):
-            raise TransferError(f"“{target.name}” already exists in {self.destination}")
+            raise TransferError(f"“{target.name}” already exists in {target.parent}")
+
+
+class SeriesTransfer(Transfer):
+    """Sorts episodes into the folders of their show, one file at a time.
+
+    The steps are the same, but each of them can be interrupted halfway through the files. The
+    plan is saved before the first file is touched. From then on, a file that is complete in the
+    library and gone from where it came from was placed by us.
+    """
+
+    def __init__(
+        self,
+        contents: Contents,
+        *,
+        plan: Plan | None,
+        make_plan: Callable[[], Plan],
+        save_plan: Callable[[Plan, Step], Awaitable[None]],
+        locks: DestinationLocks,
+        **rest,
+    ) -> None:
+        super().__init__(contents, locks=DestinationLocks(), **rest)
+        self.plan = plan
+        self._everything = contents
+        self._make_plan = make_plan
+        self._save_plan = save_plan
+        # Held from planning to the end: two torrents can contain the same episode.
+        self._turn = locks.copying
+
+    async def run(self) -> None:
+        async with self._turn:
+            if self._closing.is_set():
+                raise Interrupted
+            await self._require_destination()
+            if not await asyncio.to_thread(self._is_under_way):
+                await self._plan_again()
+            self.contents = Contents(
+                self._everything.top, tuple((path, size) for path, size, _ in self.plan.files)
+            )
+            self.total = self.contents.size
+            self._targets = {path: self.destination / to for path, _, to in self.plan.files}
+            await super().run()
+
+    def _is_under_way(self) -> bool:
+        return self.plan is not None and (
+            self.step == Step.CLEANUP
+            or files_placed(self.plan, self.step, self.source, self.staging, self.destination)
+        )
+
+    async def _plan_again(self) -> None:
+        """The library may have changed since the last attempt."""
+        plan = await asyncio.to_thread(self._make_plan)
+        if plan != self.plan:
+            self.plan = plan
+            self.step = Step.RENAME if self.move else Step.COPY
+            self.file = self.offset = 0
+            await self._save_plan(plan, self.step)
+
+    def _is_placed(self, path: str, size: int) -> bool:
+        return _is_complete(self._targets[path], size)
+
+    def _put(self, original: Path, target: Path) -> None:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        os.rename(original, target)
+
+    def _sync_library(self) -> None:
+        for folder in {folder for t in self._targets.values() for folder in t.parents[:2]}:
+            sync_folder(folder)
+        sync_folder(self.destination)
+
+    async def _rename(self) -> None:
+        self.activity = "finishing"
+        renamed = await asyncio.to_thread(self._try_rename)
+        await self._go_to(Step.CLEANUP if renamed else Step.COPY)
+
+    def _try_rename(self) -> bool:
+        waiting = []
+        for path, size in self.contents.files:
+            if os.path.lexists(self.source / path):
+                self._require_free_name(self._targets[path])
+                waiting.append(path)
+            elif not self._is_placed(path, size):
+                raise TransferError(f"The downloaded file {path} is gone")
+        for path in waiting:
+            try:
+                self._put(self.source / path, self._targets[path])
+            except OSError as error:
+                if error.errno == errno.EXDEV:
+                    return False
+                raise
+        self._sync_library()
+        return True
+
+    def _check_before_copy(self) -> str | None:
+        for path, size in self.contents.files:
+            if self._is_placed(path, size):
+                continue
+            self._require_free_name(self._targets[path])
+            if not _is_complete(self.source / path, size):
+                return path
+        return None
+
+    async def _copy_file(self, index: int, offset: int) -> None:
+        path, size = self.contents.files[index]
+        if await asyncio.to_thread(self._is_placed, path, size):
+            self.done += size - offset
+        else:
+            await super()._copy_file(index, offset)
+
+    def _sync_copy(self) -> None:
+        self.contents.sync(self.staging, partial=True)  # publishing notices if one is missing
+
+    def _try_publish(self) -> bool:
+        waiting = []
+        for path, size in self.contents.files:
+            if os.path.lexists(self.staging / path):
+                self._require_free_name(self._targets[path])
+                waiting.append(path)
+            elif not self._is_placed(path, size):
+                return False  # somebody deleted the copy
+        for path in waiting:
+            self._put(self.staging / path, self._targets[path])
+        self._sync_library()
+        shutil.rmtree(self.staging, ignore_errors=True)
+        return True
+
+    def _delete_original(self) -> None:
+        for path, size in self.contents.files:
+            if not self._is_placed(path, size):
+                raise TransferError(
+                    f"The original was kept, because {self._targets[path]} is missing or incomplete"
+                )
+        moved = {path for path, _ in self.contents.files}
+        for path, _ in self._everything.files:
+            if path not in moved and os.path.lexists(self.source / path):
+                log.info("%s: not needed, deleted from the downloads: %s", self.plan.show, path)
+        self._everything.delete(self.source)
+
+
+def files_placed(plan: Plan, step: Step, source: Path, staging: Path, destination: Path) -> bool:
+    """Whether an earlier attempt already put some of the files in the library."""
+    origin = staging if step == Step.PUBLISH else source
+    return any(
+        not os.path.lexists(origin / path) and _is_complete(destination / target, size)
+        for path, size, target in plan.files
+    )
+
+
+def _is_complete(path: Path, size: int) -> bool:
+    try:
+        return path.stat().st_size == size
+    except OSError:
+        return False
 
 
 def _open_both(original: Path, copy: Path, offset: int) -> tuple[BinaryIO, BinaryIO]:
