@@ -1,0 +1,32 @@
+# Settings of Jellyfin Torrent Manager. Restart the app after changing them.
+# Relative paths count from the folder this file is in.
+
+# Where the page is served: 0.0.0.0 = your whole network, 127.0.0.1 = only this computer.
+host = "0.0.0.0"
+port = 8090
+
+# Torrents are downloaded here. The folder must exist, and is best on a local disk.
+# If you change it later, move the files of unfinished torrents along.
+download_dir = "/path/to/downloads"
+
+# The database and the log.
+data_dir = "data"
+
+# The rest is optional. These are the defaults:
+# torrent_port = 6881      # where other peers can connect to
+# upnp = true              # ask the router to open that port, which helps seeding
+# peer_discovery = true    # also find peers without a tracker; many magnet links need it
+# max_upload_kb = 0        # kB per second for all torrents together, 0 = no limit
+# allowed_origins = []     # see "Behind an https proxy" in the README
+
+# The folders you can choose in the page. They must exist and are never created, so nothing
+# ends up on the wrong disk when one is not mounted. For the same reason, use a folder inside
+# a mounted disk and not the mount point itself.
+
+[[destinations]]
+name = "Movies"
+path = "/path/to/jellyfin/movies"
+
+[[destinations]]
+name = "TV Shows"
+path = "/path/to/jellyfin/shows"

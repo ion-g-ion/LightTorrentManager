@@ -1,0 +1,166 @@
+"""The jobs table in SQLite. It holds everything needed to continue after a restart."""
+
+from __future__ import annotations
+
+import time
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, fields
+from enum import StrEnum
+from pathlib import Path
+
+import aiosqlite
+
+
+class Action(StrEnum):
+    NONE = "none"
+    MOVE = "move"
+    COPY = "copy"
+
+
+class State(StrEnum):
+    DOWNLOADING = "downloading"
+    TRANSFERRING = "transferring"  # being moved or copied
+    DONE = "done"
+    FAILED = "failed"
+
+
+class Step(StrEnum):
+    """Where a move or copy is. See transfer.py."""
+
+    RENAME = "rename"
+    COPY = "copy"
+    PUBLISH = "publish"
+    CLEANUP = "cleanup"
+
+
+@dataclass
+class Job:
+    id: int
+    info_hash: str
+    name: str
+    size: int | None  # unknown until a magnet link has its details
+    top: str | None  # the file or folder in the download folder; None until it is claimed
+    action: Action
+    destination: str | None  # a name from the config
+    state: State
+    step: Step | None  # set once a move or copy has started, and kept if it fails
+    copy_file: int  # files before this one are safely copied ...
+    copy_offset: int  # ... and so many bytes of this one
+    seed: bool  # false once seeding was stopped
+    error: str | None
+    added_at: float
+    finished_at: float | None
+
+    def __post_init__(self) -> None:
+        self.action = Action(self.action)
+        self.state = State(self.state)
+        self.step = Step(self.step) if self.step else None
+        self.seed = bool(self.seed)
+
+
+_COLUMNS = ", ".join(field.name for field in fields(Job))
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS jobs (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    info_hash   TEXT NOT NULL UNIQUE,
+    name        TEXT NOT NULL,
+    size        INTEGER,
+    top         TEXT,
+    action      TEXT NOT NULL,
+    destination TEXT,
+    state       TEXT NOT NULL,
+    step        TEXT,
+    copy_file   INTEGER NOT NULL DEFAULT 0,
+    copy_offset INTEGER NOT NULL DEFAULT 0,
+    seed        INTEGER NOT NULL DEFAULT 1,
+    error       TEXT,
+    added_at    REAL NOT NULL,
+    finished_at REAL,
+    resume_data BLOB NOT NULL
+);
+CREATE TABLE IF NOT EXISTS run (
+    id     INTEGER PRIMARY KEY CHECK (id = 1),
+    closed INTEGER NOT NULL
+);
+INSERT OR IGNORE INTO run (id, closed) VALUES (1, 1);
+"""
+
+
+class AlreadyListed(Exception):
+    """The torrent is already in the table."""
+
+
+class Database:
+    def __init__(self, connection: aiosqlite.Connection) -> None:
+        self._connection = connection
+
+    @classmethod
+    @asynccontextmanager
+    async def open(cls, file: Path) -> AsyncIterator[Database]:
+        # The connection has its own thread, and the app cannot end before that is closed.
+        # isolation_level=None: every statement is its own transaction.
+        async with aiosqlite.connect(file, isolation_level=None) as connection:
+            await connection.execute("PRAGMA journal_mode = WAL")
+            # The steps of a move rely on being on disk before the files are touched.
+            await connection.execute("PRAGMA synchronous = FULL")
+            await connection.executescript(_SCHEMA)
+            yield cls(connection)
+
+    async def jobs(self) -> list[Job]:
+        async with self._connection.execute(f"SELECT {_COLUMNS} FROM jobs ORDER BY id") as rows:
+            return [Job(*row) async for row in rows]
+
+    async def insert(
+        self,
+        *,
+        info_hash: str,
+        name: str,
+        size: int | None,
+        action: Action,
+        destination: str | None,
+        resume_data: bytes,
+    ) -> Job:
+        values = (
+            info_hash, name, size, action, destination, State.DOWNLOADING, time.time(), resume_data,
+        )  # fmt: skip
+        try:
+            async with self._connection.execute(
+                "INSERT INTO jobs"
+                " (info_hash, name, size, action, destination, state, added_at, resume_data)"
+                f" VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING {_COLUMNS}",
+                values,
+            ) as rows:
+                return Job(*await rows.fetchone())
+        except aiosqlite.IntegrityError:
+            raise AlreadyListed from None
+
+    async def update(self, job: Job, **changes) -> None:
+        """Save the changes and only then apply them to the job in memory."""
+        assignments = ", ".join(f"{column} = ?" for column in changes)
+        await self._connection.execute(
+            f"UPDATE jobs SET {assignments} WHERE id = ?", (*changes.values(), job.id)
+        )
+        for column, value in changes.items():
+            if column != "resume_data":  # big, and rarely needed: it stays in the database
+                setattr(job, column, value)
+
+    async def resume_data(self, job: Job) -> bytes:
+        async with self._connection.execute(
+            "SELECT resume_data FROM jobs WHERE id = ?", (job.id,)
+        ) as rows:
+            return (await rows.fetchone())[0]
+
+    async def delete(self, job: Job) -> None:
+        await self._connection.execute("DELETE FROM jobs WHERE id = ?", (job.id,))
+
+    async def begin_run(self) -> bool:
+        """Returns whether the previous run was closed normally, and marks this one as open."""
+        async with self._connection.execute("SELECT closed FROM run") as rows:
+            closed = bool((await rows.fetchone())[0])
+        await self._connection.execute("UPDATE run SET closed = 0")
+        return closed
+
+    async def end_run(self) -> None:
+        await self._connection.execute("UPDATE run SET closed = 1")

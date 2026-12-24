@@ -1,0 +1,7 @@
+# Contains the log, and personal keys of private trackers
+/data/
+__pycache__/
+.venv/
+.pytest_cache/
+./data
+./tmp

@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="light dark">
+    <title>Torrents</title>
+    <link rel="icon" href="icon.svg">
+    <link rel="stylesheet" href="style.css">
+    <script type="module" src="app.js"></script>
+  </head>
+  <body>
+    <header>
+      <h1>Torrents</h1>
+      <span id="connection" role="status">Connecting…</span>
+      <button id="notify" type="button"></button>
+      <button id="log-toggle" type="button" aria-expanded="false" aria-controls="log">Log</button>
+    </header>
+
+    <main>
+      <section id="add" aria-label="Add a torrent">
+        <div class="choice">
+          <label>After the download <select id="action"></select></label>
+          <label id="to">to <select id="destination"></select></label>
+        </div>
+        <label id="drop">
+          <input id="files" type="file" accept=".torrent" multiple>
+          <strong>Drop .torrent files here</strong>
+          <span>or click to choose them</span>
+        </label>
+        <form id="magnet">
+          <input id="link" type="text" placeholder="Or paste a magnet link" aria-label="Magnet link"
+            autocomplete="off" spellcheck="false" required>
+          <button type="submit">Add</button>
+        </form>
+        <div id="messages" role="alert"></div>
+      </section>
+
+      <section id="active">
+        <h2>In progress</h2>
+        <p class="empty">Nothing is in progress.</p>
+        <ul></ul>
+      </section>
+      <section id="failed">
+        <h2>Failed</h2>
+        <ul></ul>
+      </section>
+      <section id="done">
+        <h2>Completed</h2>
+        <p class="empty">Nothing has been completed yet.</p>
+        <ul></ul>
+      </section>
+    </main>
+
+    <section id="log" aria-label="Log" hidden>
+      <div class="bar">
+        <h2>Log</h2>
+        <label><input id="only-problems" type="checkbox"> Only warnings and errors</label>
+        <button id="log-close" type="button">Close</button>
+      </div>
+      <div id="lines" tabindex="0"></div>
+    </section>
+
+    <dialog id="confirm">
+      <form method="dialog">
+        <p>Stop and remove <strong class="name"></strong>?</p>
+        <label><input type="checkbox"> Also delete the files downloaded so far</label>
+        <div class="buttons">
+          <button value="cancel">Cancel</button>
+          <button value="remove" class="danger">Remove</button>
+        </div>
+      </form>
+    </dialog>
+
+    <template id="job">
+      <li>
+        <div class="title"><span class="name"></span> <span class="size"></span></div>
+        <progress max="1"></progress>
+        <p class="status"></p>
+        <p class="seeding"></p>
+        <div class="controls">
+          <span class="choice">
+            <label>Afterwards <select class="action"></select></label>
+            <label class="to">to <select class="destination"></select></label>
+          </span>
+          <button class="retry" type="button">Retry</button>
+          <button class="stop" type="button">Stop seeding</button>
+          <button class="remove" type="button">Remove</button>
+        </div>
+      </li>
+    </template>
+  </body>
+</html>
