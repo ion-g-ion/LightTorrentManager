@@ -7,6 +7,7 @@ as your Jellyfin libraries.
 - Choose what happens afterwards: nothing, move, or copy to a destination. You can still change
   it while the torrent is downloading.
 - Progress is shown live, and so is the log.
+- Translates the subtitles of finished downloads with a language model of your choice.
 - It continues where it was after a restart, a crash or a power cut.
 
 ## Install and update
@@ -113,6 +114,26 @@ If a disk with the download folder is not mounted yet, the service tries again e
 - **Permissions:** the user that runs the app needs write access to all the folders, and
   Jellyfin needs to be able to read the result.
 
+## Translating subtitles
+
+The **Subtitles** tab translates subtitles of completed downloads, for one film or a whole season.
+It needs `ffmpeg` on this computer, which `install.sh` offers to install, and a language model.
+
+1. Under "Language model", fill in the address of any server with an OpenAI-compatible address:
+   Ollama (`http://<computer>:11434`), vLLM (`http://<computer>:8000`), llama.cpp, LM Studio or a
+   paid service. The models it offers are found by themselves. Press "Test", and then "Save".
+2. Choose a download, the language to translate from and to, and press "Translate".
+
+- The result is a new file next to the video, such as `Film.ro.srt`. The video is not changed and
+  existing subtitles are never overwritten: a second try becomes `Film.AI.ro.srt`.
+- Translations are done one at a time, and continue after a restart.
+- Subtitles inside the video and files next to it both work. Those that consist of pictures, as on
+  Blu-rays and DVDs, cannot be translated.
+- Reasoning is off by default, because it makes a film take many times longer. Some models cannot
+  switch it off.
+- The text of the subtitles is sent to the server you fill in. The key is never shown again, but
+  everyone who can open the page can use the model.
+
 ## Behind an https proxy
 
 Browsers only show notifications on https pages, and only while the page is open in a tab. Over
@@ -134,6 +155,7 @@ from the internet, restrict the access there.
 |---|---|
 | `config.toml` | Settings |
 | `data/jobs.sqlite3` | The list of torrents and how far each one is |
+| `data/translation.json` | The language model for subtitles, with its key |
 | `data/app.log` | The log, with up to three older files |
 
 ## Tests

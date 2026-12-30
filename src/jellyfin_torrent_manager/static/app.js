@@ -1,7 +1,7 @@
 const ACTIONS = { none: "Do nothing", move: "Move", copy: "Copy" };
 const LOG_LINES = 1000;
 
-const $ = (selector, parent = document) => parent.querySelector(selector);
+export const $ = (selector, parent = document) => parent.querySelector(selector);
 
 /* ---- Words and numbers ---- */
 
@@ -12,9 +12,9 @@ function size(bytes) {
   return `${bytes}\u00a0B`;
 }
 
-const percent = (fraction) => `${Math.floor((fraction ?? 0) * 100)}%`;
+export const percent = (fraction) => `${Math.floor((fraction ?? 0) * 100)}%`;
 
-function timeLeft(seconds) {
+export function timeLeft(seconds) {
   if (seconds === null) return "";
   if (seconds < 60) return "less than a minute left";
   const minutes = Math.round(seconds / 60);
@@ -24,7 +24,7 @@ function timeLeft(seconds) {
 }
 
 // Lines only break between the parts, so a number stays with its unit.
-const join = (first, ...rest) =>
+export const join = (first, ...rest) =>
   [first, ...rest.filter(Boolean).map((part) => part.replaceAll(" ", "\u00a0"))].join(" · ");
 
 function describe(job) {
@@ -68,7 +68,7 @@ function outcome(job) {
 /* ---- Talking to the server ---- */
 
 // Relative addresses, so that the page also works behind a proxy and in a subfolder.
-async function call(method, path, body) {
+export async function call(method, path, body) {
   const options = { method };
   if (body instanceof FormData) options.body = body;
   else if (body) {
@@ -87,7 +87,7 @@ async function call(method, path, body) {
   return answer;
 }
 
-function openSocket(path, onMessage, onChange) {
+export function openSocket(path, onMessage, onChange) {
   let socket;
   let closed = false;
   let retry;
@@ -109,14 +109,14 @@ function openSocket(path, onMessage, onChange) {
   };
 }
 
-function complain(text) {
+export function complain(text, place = $("#messages")) {
   const line = document.createElement("p");
   const close = document.createElement("button");
   close.type = "button";
   close.textContent = "OK";
   close.onclick = () => line.remove();
   line.append(document.createTextNode(text), close);
-  $("#messages").append(line);
+  place.append(line);
 }
 
 /* ---- The two pickers: what to do, and where ---- */
@@ -281,7 +281,7 @@ class Row {
   }
 }
 
-function setText(element, text) {
+export function setText(element, text) {
   if (element.textContent !== text) element.textContent = text;
 }
 
@@ -315,7 +315,15 @@ function place(row) {
 function drop(id) {
   rows.get(id)?.element.remove();
   rows.delete(id);
+  dispatchEvent(new Event("jobs"));
 }
+
+// The completed downloads, the newest first.
+export const completed = () =>
+  [...rows.values()]
+    .map((row) => row.job)
+    .filter((job) => job.state === "done")
+    .sort((a, b) => b.finished_at - a.finished_at);
 
 let started = false; // whether the first full list has arrived
 
@@ -333,9 +341,10 @@ function receive(message) {
     const isOver = job.state === "done" || job.state === "failed";
     // A small torrent can be finished before the page has seen it at all.
     const wasOpen = before ? before.state !== job.state && LIST[before.state] === "#active" : started;
-    if (isOver && wasOpen) notify(job);
+    if (isOver && wasOpen) notify(job.name, outcome(job), `job-${job.id}`);
   }
   started = true;
+  dispatchEvent(new Event("jobs"));
 }
 
 /* ---- Adding ---- */
@@ -401,6 +410,7 @@ addEventListener("drop", (event) => {
   if (!hasFiles(event)) return;
   event.preventDefault();
   dragging(0);
+  location.hash = "#torrents";
   addFiles([...event.dataTransfer.files]);
 });
 
@@ -441,13 +451,13 @@ const worker = canNotify
     )
   : null;
 
-async function notify(job) {
+export async function notify(title, body, tag) {
   if (!notifying()) return;
   // The tag makes several open tabs show it only once.
-  const options = { body: outcome(job), tag: `job-${job.id}`, icon: "icon.svg" };
+  const options = { body, tag, icon: "icon.svg" };
   const registration = await worker;
-  if (registration) await registration.showNotification(job.name, options);
-  else new Notification(job.name, options).onclick = () => focus();
+  if (registration) await registration.showNotification(title, options);
+  else new Notification(title, options).onclick = () => focus();
 }
 
 showNotifyButton();
@@ -493,6 +503,23 @@ $("#only-problems").addEventListener("change", (event) => {
   lines.classList.toggle("only-problems", event.target.checked);
   lines.scrollTop = lines.scrollHeight;
 });
+
+/* ---- The pages ---- */
+
+function showPage() {
+  const subtitles = location.hash === "#subtitles";
+  $("#torrents-page").hidden = subtitles;
+  $("#subtitles-page").hidden = !subtitles;
+  $("h1").textContent = document.title = subtitles ? "Subtitles" : "Torrents";
+  for (const link of document.querySelectorAll("nav a")) {
+    if (link.hash === (subtitles ? "#subtitles" : "#torrents")) {
+      link.setAttribute("aria-current", "page");
+    } else link.removeAttribute("aria-current");
+  }
+}
+
+addEventListener("hashchange", showPage);
+showPage();
 
 /* ---- Start ---- */
 

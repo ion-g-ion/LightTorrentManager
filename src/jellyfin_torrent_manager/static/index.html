@@ -8,16 +8,21 @@
     <link rel="icon" href="icon.svg">
     <link rel="stylesheet" href="style.css">
     <script type="module" src="app.js"></script>
+    <script type="module" src="subtitles.js"></script>
   </head>
   <body>
     <header>
       <h1>Torrents</h1>
+      <nav aria-label="Pages">
+        <a href="#torrents">Torrents</a>
+        <a href="#subtitles">Subtitles <span id="translating"></span></a>
+      </nav>
       <span id="connection" role="status">Connecting…</span>
       <button id="notify" type="button"></button>
       <button id="log-toggle" type="button" aria-expanded="false" aria-controls="log">Log</button>
     </header>
 
-    <main>
+    <main id="torrents-page">
       <section id="add" aria-label="Add a torrent">
         <div class="choice">
           <label>After the download <select id="action"></select></label>
@@ -33,7 +38,7 @@
             autocomplete="off" spellcheck="false" required>
           <button type="submit">Add</button>
         </form>
-        <div id="messages" role="alert"></div>
+        <div id="messages" class="messages" role="alert"></div>
       </section>
 
       <section id="active">
@@ -50,6 +55,91 @@
         <p class="empty">Nothing has been completed yet.</p>
         <ul></ul>
       </section>
+    </main>
+
+    <main id="subtitles-page" hidden>
+      <div id="subtitle-messages" class="messages" role="alert"></div>
+
+      <section id="translate" class="card">
+        <h2>Translate subtitles</h2>
+        <p class="empty" id="nothing-to-translate">Completed downloads appear here.</p>
+        <label id="pick">Download <select id="download"></select></label>
+        <p id="looking" role="status"></p>
+        <form id="order" hidden>
+          <div class="choice">
+            <label>From <select id="from"></select></label>
+            <label>to <select id="into"></select></label>
+          </div>
+          <div id="videos"></div>
+          <div class="choice">
+            <button type="submit" class="main">Translate</button>
+            <span class="note" id="order-note"></span>
+          </div>
+        </form>
+      </section>
+
+      <section id="queue">
+        <div class="heading">
+          <h2>Translations</h2>
+          <button id="retry-failed" type="button">Retry failed</button>
+          <button id="cancel-all" type="button">Cancel all</button>
+          <button id="clear-done" type="button">Clear finished</button>
+        </div>
+        <p class="empty">Nothing has been translated yet.</p>
+        <ul></ul>
+      </section>
+
+      <details id="llm" class="card">
+        <summary><h2>Language model</h2> <span class="note" id="llm-summary"></span></summary>
+        <form autocomplete="off">
+          <p class="note">Any server with an OpenAI-compatible address works, such as Ollama, vLLM,
+            llama.cpp, LM Studio or a paid service. The subtitles are sent to it.</p>
+          <label>Address
+            <input name="address" type="text" placeholder="http://192.168.1.5:11434" spellcheck="false">
+          </label>
+          <label>Key, if it needs one
+            <input name="api_key" type="password" autocomplete="new-password">
+          </label>
+          <label class="tick" id="forget"><input name="forget_key" type="checkbox"> Delete the saved
+            key</label>
+          <div class="field">
+            <label for="model">Model</label>
+            <div class="pair">
+              <select id="model" name="model"></select>
+              <button id="find-models" type="button">Find models</button>
+            </div>
+            <span class="note" id="models-note" role="status"></span>
+          </div>
+          <label>Reasoning
+            <select name="reasoning">
+              <option value="none">Off (fastest)</option>
+              <option value="minimal">Minimal</option>
+              <option value="low">Low</option>
+              <option value="medium">Medium</option>
+              <option value="high">High</option>
+              <option value="">Let the server decide</option>
+            </select>
+          </label>
+          <label>Temperature, empty = let the server decide
+            <input name="temperature" type="number" min="0" max="2" step="0.05">
+          </label>
+          <label>Lines in one request
+            <input name="batch" type="number" min="1" max="100" required>
+          </label>
+          <label>Other parameters, as JSON
+            <input name="extra" type="text" placeholder='{"top_p": 0.8}' spellcheck="false">
+          </label>
+          <label>Usually translate to <select name="target"></select></label>
+          <label class="tick"><input name="study" type="checkbox"> Read the whole subtitle first, to
+            note the names and terms (a bit slower, more consistent)</label>
+          <div class="choice">
+            <button type="submit" class="main">Save</button>
+            <button id="test-llm" type="button">Test</button>
+            <span class="note" id="llm-note" role="status"></span>
+          </div>
+          <div id="llm-test"></div>
+        </form>
+      </details>
     </main>
 
     <section id="log" aria-label="Log" hidden>
@@ -71,6 +161,27 @@
         </div>
       </form>
     </dialog>
+
+    <template id="video">
+      <div class="video">
+        <label class="tick"><input type="checkbox"> <span class="name"></span></label>
+        <select aria-label="Subtitle"></select>
+        <p class="note"></p>
+      </div>
+    </template>
+
+    <template id="translation">
+      <li>
+        <div class="title"><span class="name"></span> <span class="size"></span></div>
+        <progress max="1"></progress>
+        <p class="status"></p>
+        <p class="note"></p>
+        <div class="controls">
+          <button class="retry" type="button">Retry</button>
+          <button class="remove" type="button"></button>
+        </div>
+      </li>
+    </template>
 
     <template id="job">
       <li>

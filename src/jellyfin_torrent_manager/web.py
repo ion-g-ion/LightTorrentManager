@@ -7,21 +7,24 @@ import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Form, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 from starlette.datastructures import Headers
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from .config import Config
 from .db import Action, Database
 from .jobs import JobManager, NotFound, Refused
+from .languages import NAMES
+from .llm import LLMError, LLMSettings
 from .logs import LiveLog
 from .torrents import MAX_TORRENT_BYTES, Engine, TorrentError
+from .translations import Order, TranslationManager
 
 log = logging.getLogger(__name__)
 
@@ -40,6 +43,12 @@ class Change(Choice):
 
 class MagnetLink(Choice):
     link: str
+
+
+class NewTranslations(BaseModel):
+    job_id: int
+    target: str
+    orders: list[Order] = Field(min_length=1, max_length=1000)
 
 
 def create_app(config: Config, live_log: LiveLog) -> FastAPI:
@@ -64,7 +73,10 @@ def create_app(config: Config, live_log: LiveLog) -> FastAPI:
             try:
                 app.state.jobs = JobManager(config, db, engine)
                 await app.state.jobs.start()
+                app.state.translations = TranslationManager(config.data_dir, db, app.state.jobs)
+                await app.state.translations.start()
                 yield
+                await app.state.translations.close()
                 await app.state.jobs.close()
             finally:
                 await engine.close()
@@ -75,6 +87,26 @@ def create_app(config: Config, live_log: LiveLog) -> FastAPI:
 
     def jobs() -> JobManager:
         return app.state.jobs
+
+    def translations() -> TranslationManager:
+        return app.state.translations
+
+    def llm_settings(form: dict[str, Any]) -> LLMSettings:
+        """What is filled in on the page. Without a key in it, the saved one is used."""
+        form = {name: value for name, value in form.items() if name != "has_key"}
+        forget = form.pop("forget_key", False) is True
+        try:
+            new = LLMSettings.model_validate(form)
+        except ValidationError as error:
+            problem = error.errors()[0]
+            where = ".".join(str(part) for part in problem["loc"])
+            reason = problem["msg"].removeprefix("Value error, ")
+            raise Refused(f"{where}: {reason}") from None
+        return translations().with_saved_key(new, forget=forget)
+
+    @app.exception_handler(LLMError)
+    async def no_answer(_: Request, error: LLMError) -> JSONResponse:
+        return JSONResponse({"error": str(error)}, 502)
 
     @app.exception_handler(Refused)
     async def refused(_: Request, error: Refused) -> JSONResponse:
@@ -118,6 +150,53 @@ def create_app(config: Config, live_log: LiveLog) -> FastAPI:
     @app.delete("/api/jobs/{job_id}", status_code=204)
     async def remove(job_id: int, delete_files: bool = False) -> None:
         await jobs().remove(job_id, delete_files=delete_files)
+
+    @app.get("/api/jobs/{job_id}/subtitles")
+    async def subtitles(job_id: int) -> list[dict]:
+        return await translations().subtitles(job_id)
+
+    @app.post("/api/translations", status_code=201)
+    async def translate(new: NewTranslations) -> dict:
+        return {"added": await translations().add(new.job_id, new.target, new.orders)}
+
+    @app.post("/api/translations/{item_id}/retry", status_code=204)
+    async def retry_translation(item_id: int) -> None:
+        await translations().retry(item_id)
+
+    @app.delete("/api/translations/{item_id}", status_code=204)
+    async def remove_translation(item_id: int) -> None:
+        await translations().remove(item_id)
+
+    @app.get("/api/llm")
+    async def get_llm() -> dict:
+        return translations().settings() | {"languages": NAMES}
+
+    @app.put("/api/llm")
+    async def save_llm(form: dict[str, Any]) -> dict:
+        await translations().save_settings(llm_settings(form))
+        return translations().settings()
+
+    @app.post("/api/llm/models")
+    async def list_models(form: dict[str, Any]) -> dict:
+        settings = llm_settings(form)
+        models = await translations().models(settings)
+        return {"address": settings.address, "models": models}
+
+    @app.post("/api/llm/test")
+    async def test_llm(form: dict[str, Any]) -> dict:
+        return await translations().try_out(llm_settings(form))
+
+    @app.websocket("/ws/translations")
+    async def translation_updates(socket: WebSocket) -> None:
+        await socket.accept()
+        last = translations().view()
+
+        async def next_view() -> dict:
+            nonlocal last
+            last = await translations().next_view(last)
+            return last
+
+        await _stream(socket, last, next_view)
 
     @app.websocket("/ws")
     async def updates(socket: WebSocket) -> None:

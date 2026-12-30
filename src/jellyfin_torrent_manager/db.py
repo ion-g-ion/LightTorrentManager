@@ -63,6 +63,26 @@ class Job:
         self.seed = bool(self.seed)
 
 
+@dataclass
+class Translation:
+    """One subtitle to translate. The queue goes by id."""
+
+    id: int
+    title: str  # the torrent it came from
+    video: str
+    track: str  # see subtitles.Track
+    source: str | None  # languages; None if it is not known
+    target: str
+    state: str  # waiting, done or failed. That it is running is only known in memory
+    error: str | None
+    output: str | None  # the finished file
+    model: str | None
+    remark: str | None
+    seconds: float  # spent on it so far
+    finished_at: float | None
+
+
+_TRANSLATION = ", ".join(field.name for field in fields(Translation))
 _COLUMNS = ", ".join(field.name for field in fields(Job))
 
 _SCHEMA = """
@@ -87,6 +107,26 @@ CREATE TABLE IF NOT EXISTS jobs (
 CREATE TABLE IF NOT EXISTS run (
     id     INTEGER PRIMARY KEY CHECK (id = 1),
     closed INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS translations (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    title       TEXT NOT NULL,
+    video       TEXT NOT NULL,
+    track       TEXT NOT NULL,
+    source      TEXT,
+    target      TEXT NOT NULL,
+    state       TEXT NOT NULL,
+    error       TEXT,
+    output      TEXT,
+    model       TEXT,
+    remark      TEXT,
+    seconds     REAL NOT NULL DEFAULT 0,
+    finished_at REAL,
+    saved       TEXT
+);
+CREATE TABLE IF NOT EXISTS notes (
+    subject TEXT PRIMARY KEY,
+    text    TEXT NOT NULL
 );
 INSERT OR IGNORE INTO run (id, closed) VALUES (1, 1);
 """
@@ -165,6 +205,55 @@ class Database:
 
     async def delete(self, job: Job) -> None:
         await self._connection.execute("DELETE FROM jobs WHERE id = ?", (job.id,))
+
+    # Translations. "saved" is the unfinished work, which is big and stays in the database.
+
+    async def translations(self) -> list[Translation]:
+        async with self._connection.execute(
+            f"SELECT {_TRANSLATION} FROM translations ORDER BY id"
+        ) as rows:
+            return [Translation(*row) async for row in rows]
+
+    async def insert_translation(
+        self, *, title: str, video: str, track: str, source: str | None, target: str
+    ) -> Translation:
+        async with self._connection.execute(
+            "INSERT INTO translations (title, video, track, source, target, state)"
+            f" VALUES (?, ?, ?, ?, ?, 'waiting') RETURNING {_TRANSLATION}",
+            (title, video, track, source, target),
+        ) as rows:
+            return Translation(*await rows.fetchone())
+
+    async def update_translation(self, item: Translation, **changes) -> None:
+        assignments = ", ".join(f"{column} = ?" for column in changes)
+        await self._connection.execute(
+            f"UPDATE translations SET {assignments} WHERE id = ?", (*changes.values(), item.id)
+        )
+        for column, value in changes.items():
+            if column != "saved":
+                setattr(item, column, value)
+
+    async def saved_translation(self, item: Translation) -> str | None:
+        async with self._connection.execute(
+            "SELECT saved FROM translations WHERE id = ?", (item.id,)
+        ) as rows:
+            return (await rows.fetchone())[0]
+
+    async def delete_translation(self, item: Translation) -> None:
+        await self._connection.execute("DELETE FROM translations WHERE id = ?", (item.id,))
+
+    async def notes(self, subject: str) -> str:
+        async with self._connection.execute(
+            "SELECT text FROM notes WHERE subject = ?", (subject,)
+        ) as rows:
+            row = await rows.fetchone()
+            return row[0] if row else ""
+
+    async def save_notes(self, subject: str, text: str) -> None:
+        await self._connection.execute(
+            "INSERT INTO notes VALUES (?, ?) ON CONFLICT DO UPDATE SET text = excluded.text",
+            (subject, text),
+        )
 
     async def begin_run(self) -> bool:
         """Returns whether the previous run was closed normally, and marks this one as open."""

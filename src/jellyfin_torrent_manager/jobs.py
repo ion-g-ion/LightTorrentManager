@@ -18,7 +18,16 @@ import aiosqlite
 from .config import Config, Destination
 from .db import Action, AlreadyListed, Database, Job, State, Step
 from .files import holds_data
-from .series import Plan, Reading, SeriesError, clean_name, make_plan, read, seasons_text
+from .series import (
+    Plan,
+    Reading,
+    SeriesError,
+    clean_name,
+    find_videos,
+    make_plan,
+    read,
+    seasons_text,
+)
 from .torrents import (
     Engine,
     NewTorrent,
@@ -270,6 +279,27 @@ class JobManager:
             del self._jobs[job.id], self._live[job.id]
         log.info("%s: removed from the list%s", job.name, ", files deleted" if delete_files else "")
         self._send({"type": "removed", "id": job.id})
+
+    async def videos(self, job_id: int) -> tuple[str, list[Path]]:
+        """The name of a finished job, and its videos wherever they are now."""
+        async with self._locked(job_id) as (job, _):
+            if job.state != State.DONE:
+                raise Refused("Wait until this download is completed")
+            contents = contents_of(await self._db.resume_data(job))
+        destination = self._config.destination(job.destination)
+        if job.action != Action.NONE and not destination:
+            raise Refused(f"The destination “{job.destination}” is no longer in the config")
+        try:
+            found = await asyncio.to_thread(
+                find_videos,
+                contents,
+                destination.path if destination else self._config.download_dir,
+                show=job.show,
+                sorted_by_show=destination is not None and destination.type == "series",
+            )
+        except (SeriesError, OSError) as error:
+            raise Refused(str(error)) from None
+        return job.name, found
 
     # The life of a job
 

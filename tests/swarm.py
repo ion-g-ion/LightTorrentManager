@@ -78,19 +78,27 @@ class Swarm:
         threading.Thread(target=self.tracker.serve_forever, daemon=True).start()
 
     def share(
-        self, name: str, files: dict[str, int] | int, *, rate: int = 0, online: bool = True
+        self,
+        name: str,
+        files: dict[str, int | bytes] | int | bytes,
+        *,
+        rate: int = 0,
+        online: bool = True,
     ) -> SampleTorrent:
         """Create random content and share it.
 
-        files is a size for a single file, or {path: size} for a folder.
+        files is a size for a single file, or {path: size} for a folder. Bytes are used as they are.
         rate limits the upload in bytes per second, so tests can act mid-download.
         """
-        if isinstance(files, int):
+        if isinstance(files, int | bytes):
             paths = {self.folder / name: files}
         else:
             paths = {self.folder / name / rel: size for rel, size in files.items()}
         for path, size in paths.items():
             path.parent.mkdir(parents=True, exist_ok=True)
+            if isinstance(size, bytes):
+                path.write_bytes(size)
+                continue
             with path.open("wb") as out:
                 left = size
                 while left:
@@ -120,7 +128,7 @@ class Swarm:
             name=name,
             data=data,
             magnet=f"{magnet}&x.pe=127.0.0.1:{self.port}",
-            size=sum(paths.values()),
+            size=sum(path.stat().st_size for path in paths),
             hashes=hash_tree(self.folder, name),
         )
 

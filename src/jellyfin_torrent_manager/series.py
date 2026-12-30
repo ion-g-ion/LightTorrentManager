@@ -212,6 +212,35 @@ def _present(folder: Path) -> set[tuple[int, int]]:
     return found
 
 
+def find_videos(
+    contents: Contents, root: Path, *, show: str | None, sorted_by_show: bool
+) -> list[Path]:
+    """The videos of a finished torrent that are still there, without samples."""
+    videos = [
+        (PurePosixPath(path), size)
+        for path, size in contents.files
+        if PurePosixPath(path).suffix.lower() in VIDEO
+    ]
+    biggest = max((size for _, size in videos), default=0)
+    videos = [
+        (path, size)
+        for path, size in videos
+        if size * 5 >= biggest or not _SAMPLE.search(f"{path.parent.name}/{path.stem}")
+    ]
+    if not sorted_by_show:
+        return [root / path for path, _ in videos if (root / path).is_file()]
+    # The names can have changed, but each file still has its exact size.
+    name = clean_name(show or read(contents).show or "")
+    wanted = {(size, path.suffix) for path, size in videos}
+    found = [
+        Path(folder, name)
+        for folder, _, names in os.walk(root / find_show(root, name))
+        for name in names
+        if not name.startswith(".") and Path(name).suffix.lower() in VIDEO
+    ]
+    return sorted(path for path in found if (path.stat().st_size, path.suffix) in wanted)
+
+
 # Putting it together
 
 

@@ -91,6 +91,7 @@ main {
 button,
 select,
 input[type="number"],
+input[type="password"],
 input[type="text"] {
   min-height: 2.25rem;
   padding: 0.3rem 0.75rem;
@@ -127,7 +128,8 @@ button.danger {
 
 /* Adding */
 
-#add {
+#add,
+.card {
   display: grid;
   gap: 0.75rem;
   padding: 1rem;
@@ -208,17 +210,18 @@ button.danger {
   min-width: 0;
 }
 
-#magnet button {
+#magnet button,
+button.main {
   border-color: var(--accent);
   background: var(--accent);
   color: var(--on-accent);
 }
 
-#messages:empty {
+.messages:empty {
   display: none;
 }
 
-#messages p {
+.messages p {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -355,6 +358,149 @@ progress:indeterminate::-moz-progress-bar {
   header button {
     padding: 0.3rem 0.55rem;
     font-size: 0.8125rem;
+  }
+}
+
+/* The pages */
+
+nav {
+  display: flex;
+  gap: 0.25rem;
+}
+
+nav a {
+  padding: 0.3rem 0.75rem;
+  border-radius: 0.5rem;
+  color: var(--quiet);
+  text-decoration: none;
+}
+
+nav a:hover {
+  color: var(--text);
+}
+
+nav a[aria-current] {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--text);
+  font-weight: 600;
+}
+
+/* Subtitles */
+
+#pick {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+}
+
+#pick select {
+  flex: 1;
+  min-width: 0;
+}
+
+.card p {
+  margin: 0;
+}
+
+#looking:empty,
+.note:empty {
+  display: none;
+}
+
+#order,
+#llm form {
+  display: grid;
+  gap: 0.9rem;
+}
+
+#videos {
+  max-height: 24rem;
+  overflow: auto;
+}
+
+.video {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 16rem);
+  align-items: center;
+  gap: 0.3rem 0.75rem;
+  padding: 0.5rem 0;
+  border-top: 1px solid var(--line);
+}
+
+.video .name {
+  font-weight: normal;
+}
+
+.video .note {
+  grid-column: 1 / -1;
+}
+
+.heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.heading h2 {
+  margin-right: auto;
+}
+
+#queue li[data-state="failed"] {
+  border-color: var(--bad);
+}
+
+#queue li[data-state="failed"] .status {
+  color: var(--bad);
+}
+
+#queue li[data-state="done"] .status {
+  color: var(--good);
+}
+
+#llm summary {
+  cursor: pointer;
+}
+
+#llm summary h2 {
+  display: inline;
+}
+
+#llm form {
+  margin-top: 1rem;
+}
+
+#llm form > label:not(.tick),
+.field {
+  display: grid;
+  gap: 0.25rem;
+}
+
+#llm input[type="number"] {
+  width: 8rem;
+}
+
+.pair {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.pair select {
+  flex: 1;
+  min-width: 0;
+}
+
+.tick {
+  overflow-wrap: anywhere;
+}
+
+#llm-test p {
+  margin: 0.3rem 0;
+}
+
+@media (max-width: 40rem) {
+  .video {
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 

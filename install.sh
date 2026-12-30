@@ -268,6 +268,37 @@ swap() {
     SWAPPING=no
 }
 
+as_root() {
+    if [ "$(id -u)" = 0 ]; then "$@"; else sudo "$@"; fi
+}
+
+install_ffmpeg() {
+    if command -v apt-get >/dev/null 2>&1; then
+        as_root apt-get install -y ffmpeg ||
+            { as_root apt-get update && as_root apt-get install -y ffmpeg; }
+    elif command -v dnf >/dev/null 2>&1; then
+        as_root dnf install -y ffmpeg-free
+    elif command -v pacman >/dev/null 2>&1; then
+        as_root pacman -S --needed --noconfirm ffmpeg
+    elif command -v zypper >/dev/null 2>&1; then
+        as_root zypper --non-interactive install ffmpeg
+    elif command -v apk >/dev/null 2>&1; then
+        as_root apk add ffmpeg
+    else
+        return 1
+    fi </dev/null
+}
+
+# Only translating needs it, so the app is installed either way.
+offer_ffmpeg() {
+    if command -v ffmpeg >/dev/null 2>&1 && command -v ffprobe >/dev/null 2>&1; then return; fi
+    say
+    say "Translating subtitles needs ffmpeg, which is not installed. Everything else works without."
+    if yes "Install ffmpeg? (may ask for your password)" y; then
+        install_ffmpeg || say "ffmpeg could not be installed. Install it yourself to translate subtitles."
+    fi
+}
+
 version() {
     "$1/bin/python" -I -c \
         "from importlib.metadata import version; print(version('$NAME'))" 2>/dev/null || echo unknown
@@ -594,3 +625,4 @@ case $ANSWER in
     1) fresh_install ;;
     2) update ;;
 esac
+offer_ffmpeg
